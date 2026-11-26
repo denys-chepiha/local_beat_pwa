@@ -5,6 +5,7 @@
 - [x] Deliver local music to the shared audio element during the initiating play or skip command.
 - [x] Preserve a paused music session across lock and release it when video takes over.
 - [x] Cover transport, local byte ranges, offline playback and the existing service worker update path.
+- [x] Publish commit `391edb3` and verify the production assets and offline music controls on 2026-11-26.
 - [ ] Verify pause, lock, resume, previous, next and card navigation on a paired iPhone and Apple Watch.
 
 See plans/lock-screen-playback.md for scope and verification.
