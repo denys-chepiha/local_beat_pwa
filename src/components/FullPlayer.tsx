@@ -1,15 +1,13 @@
 // Core
 import { useEffect } from 'react'
 // Components
+import PlaybackModeControls from '@/components/PlaybackModeControls/PlaybackModeControls'
 import ProgressSlider from '@/components/ProgressSlider/ProgressSlider'
 import {
   PlayIcon,
   PauseIcon,
   NextIcon,
   PrevIcon,
-  ShuffleIcon,
-  RepeatIcon,
-  RepeatOneIcon,
   ChevronDownIcon,
   MusicIcon,
   VolumeIcon,
@@ -30,8 +28,6 @@ export default function FullPlayer() {
     currentTime,
     duration,
     volume,
-    shuffleEnabled,
-    repeatMode,
     coverUrl,
     source,
   } = player
@@ -69,13 +65,16 @@ export default function FullPlayer() {
       </div>
 
       <div className="full-meta">
-        <div className="title">{nowPlaying.title}</div>
-        <div className="artist">{nowPlaying.subtitle}</div>
-        {nowPlaying.chapterPosition && (
-          <div className="chapter-position">
-            Chapter {nowPlaying.chapterPosition.index + 1} of {nowPlaying.chapterPosition.count}
-          </div>
-        )}
+        <div>
+          <div className="title">{nowPlaying.title}</div>
+          <div className="artist">{nowPlaying.subtitle}</div>
+          {nowPlaying.chapterPosition && (
+            <div className="chapter-position">
+              Chapter {nowPlaying.chapterPosition.index + 1} of {nowPlaying.chapterPosition.count}
+            </div>
+          )}
+        </div>
+        {!isAudiobook && <PlaybackModeControls />}
       </div>
 
       <div className="seek">
@@ -95,18 +94,10 @@ export default function FullPlayer() {
         </div>
       </div>
 
-      <div className="transport">
-        {isAudiobook ? (
+      <div className={isAudiobook ? 'transport' : 'transport music-transport'}>
+        {isAudiobook && (
           <button className="side" onClick={() => player.seek(currentTime - 30)} aria-label="Back 30 seconds">
             <Rewind10Icon width={22} height={22} />
-          </button>
-        ) : (
-          <button
-            className={`side${shuffleEnabled ? ' active' : ''}`}
-            onClick={player.toggleShuffle}
-            aria-label="Shuffle"
-          >
-            <ShuffleIcon width={22} height={22} />
           </button>
         )}
         <button className="nav" onClick={() => void player.previous()} aria-label="Previous">
@@ -118,21 +109,9 @@ export default function FullPlayer() {
         <button className="nav" onClick={() => void player.next()} aria-label="Next">
           <NextIcon width={34} height={34} />
         </button>
-        {isAudiobook ? (
+        {isAudiobook && (
           <button className="side" onClick={() => player.seek(currentTime + 30)} aria-label="Forward 30 seconds">
             <Forward10Icon width={22} height={22} />
-          </button>
-        ) : (
-          <button
-            className={`side${repeatMode !== 'off' ? ' active' : ''}`}
-            onClick={player.cycleRepeat}
-            aria-label="Repeat"
-          >
-            {repeatMode === 'one' ? (
-              <RepeatOneIcon width={22} height={22} />
-            ) : (
-              <RepeatIcon width={22} height={22} />
-            )}
           </button>
         )}
       </div>

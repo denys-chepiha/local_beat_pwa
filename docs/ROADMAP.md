@@ -1,5 +1,14 @@
 # Roadmap
 
+## Music shuffle and repeat one
+
+- [x] Start a fresh shuffle on playlist play and at the end of each pass. Preserve the active queue on resume.
+- [x] Put Shuffle and Repeat one beside the track information in both music players.
+- [x] Verify queue boundaries, native looping, system transport, persistence and touch layouts in browsers.
+- [ ] Verify the new modes on an installed iPhone PWA with a paired Apple Watch.
+
+See plans/playback-modes.md for scope, risks and verification.
+
 ## Locked music playback
 
 - [x] Deliver local music to the shared audio element during the initiating play or skip command.

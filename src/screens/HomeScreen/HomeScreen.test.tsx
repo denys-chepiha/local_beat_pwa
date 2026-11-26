@@ -5,11 +5,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import HomeScreen from './HomeScreen'
 // Services
 import { useLibraryStore } from '@/store/useLibraryStore'
+import { usePlayerStore } from '@/store/usePlayerStore'
 import { useUiStore } from '@/store/useUiStore'
 const create = vi.fn()
 const open = vi.fn()
 beforeEach(() => { create.mockReset(); open.mockReset(); useLibraryStore.setState({ playlists: [], createPlaylist: create }); useUiStore.setState({ openPlaylist: open }) })
 afterEach(cleanup)
+
+it('starts a whole playlist from its play button and opens the track list from its name', () => {
+  const playPlaylist = vi.fn(async () => {})
+  usePlayerStore.setState({ playPlaylist })
+  useLibraryStore.setState({ playlists: [{ id: 'mix', name: 'Road trip', trackIds: ['a', 'b'], createdAt: 0, updatedAt: 0 }] })
+  render(<HomeScreen />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play playlist Road trip' }))
+  expect(playPlaylist).toHaveBeenCalledExactlyOnceWith('mix')
+  expect(open).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: /^Road trip/ }))
+  expect(open).toHaveBeenCalledExactlyOnceWith('mix')
+})
 it('opens a focused inline name field and creates one trimmed playlist', async () => {
   create.mockResolvedValue({ id: 'new' })
   render(<HomeScreen />)

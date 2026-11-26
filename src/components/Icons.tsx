@@ -1,5 +1,5 @@
 // Core
-import type { SVGProps } from 'react'
+import { useId, type SVGProps } from 'react'
 
 type IconProps = SVGProps<SVGSVGElement>
 
@@ -60,33 +60,40 @@ export const Forward10Icon = (p: IconProps) => (
   </svg>
 )
 
-export const ShuffleIcon = (p: IconProps) => (
-  <svg {...base(p)}>
-    <path d="M16 3h5v5" />
-    <path d="M4 20 21 3" />
-    <path d="M21 16v5h-5" />
-    <path d="m15 15 6 6" />
-    <path d="M4 4l5 5" />
-  </svg>
+type ModeIconProps = IconProps & { off: boolean }
+
+function ModeIcon({ off, children, ...props }: ModeIconProps) {
+  const mask = useId()
+  const slash = 'M3 3l18 18'
+  return (
+    <svg {...base(props)} aria-hidden="true">
+      {off && (
+        <defs>
+          <mask id={mask}>
+            <rect width="24" height="24" fill="white" stroke="none" />
+            <path d={slash} stroke="black" strokeWidth="5" />
+          </mask>
+        </defs>
+      )}
+      <g mask={off ? `url(#${mask})` : undefined}>{children}</g>
+      {off && <path d={slash} />}
+    </svg>
+  )
+}
+
+export const ShuffleIcon = (p: ModeIconProps) => (
+  <ModeIcon {...p}>
+    <path d="M3 6h2c5 0 8 12 13 12h3m-3-3 3 3-3 3" />
+    <path d="M3 18h2c1.8 0 3.5-1.6 5-3.8m4-5.4C15.4 7.1 16.7 6 18 6h3m-3-3 3 3-3 3" />
+  </ModeIcon>
 )
 
-export const RepeatIcon = (p: IconProps) => (
-  <svg {...base(p)}>
-    <path d="m17 2 4 4-4 4" />
-    <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-    <path d="m7 22-4-4 4-4" />
-    <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-  </svg>
-)
-
-export const RepeatOneIcon = (p: IconProps) => (
-  <svg {...base(p)}>
-    <path d="m17 2 4 4-4 4" />
-    <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-    <path d="m7 22-4-4 4-4" />
-    <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-    <text x="12" y="15" fontSize="8" fill="currentColor" stroke="none" textAnchor="middle">1</text>
-  </svg>
+export const RepeatOneIcon = (p: ModeIconProps) => (
+  <ModeIcon {...p}>
+    <path d="m17 3 3.5 3.5L17 10M3.5 12v-1a4.5 4.5 0 0 1 4.5-4.5h12.5" />
+    <path d="m7 21-3.5-3.5L7 14m13.5-2v1a4.5 4.5 0 0 1-4.5 4.5H3.5" />
+    <path d="m10.8 11.2 1.7-1.2v4.5" strokeWidth="1.6" />
+  </ModeIcon>
 )
 
 export const PlusIcon = (p: IconProps) => (

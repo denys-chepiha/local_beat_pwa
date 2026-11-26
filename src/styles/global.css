@@ -644,6 +644,10 @@ input {
   object-fit: cover;
 }
 .full-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
   margin-bottom: 20px;
 }
 .full-meta .title {
@@ -718,8 +722,9 @@ input[type='range']::-moz-range-thumb {
   place-items: center;
   color: var(--text-dim);
 }
-.transport .side.active {
-  color: var(--accent);
+.transport.music-transport {
+  justify-content: center;
+  gap: clamp(12px, 6vw, 40px);
 }
 .transport .nav {
   display: grid;
@@ -1498,6 +1503,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   .home-screen, .playlist-screen, .screen { padding-left: 32px; padding-right: 32px; }
   .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); align-content: start; }
   .mini-inner { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(180px, 1.2fr) auto; align-items: center; gap: 24px; }
+  .mini-inner:has(.playback-modes) { grid-template-columns: minmax(260px, 1.35fr) minmax(140px, 1fr) auto; column-gap: 16px; }
   .mini-main, .mini-seek, .mini-controls { min-width: 0; margin: 0; }
   .mini-controls { gap: 4px; }
   .mini-controls .ctrl { width: 40px; height: 44px; }

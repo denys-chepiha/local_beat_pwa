@@ -131,7 +131,9 @@ describe('usePlayerStore — music playback (post audiobook refactor)', () => {
     const { useLibraryStore, usePlayerStore } = await freshModules()
     const { playlist, tracks } = await seedPlaylist(useLibraryStore, 2)
     await usePlayerStore.getState().playPlaylist(playlist.id)
-    usePlayerStore.setState({ repeatMode: 'one' })
+    usePlayerStore.getState().toggleRepeatOne()
+    const audio = document.querySelector('audio')!
+    expect(audio.loop).toBe(true)
     usePlayerStore.getState().seek(20)
 
     document.querySelector('audio')!.dispatchEvent(new Event('ended'))
@@ -144,6 +146,132 @@ describe('usePlayerStore — music playback (post audiobook refactor)', () => {
     expect(usePlayerStore.getState().currentTrackId).toBe(tracks[0].id)
     await usePlayerStore.getState().previousTrack()
     expect(usePlayerStore.getState().currentTrackId).toBe(tracks[1].id)
+    expect(audio.loop).toBe(true)
+    usePlayerStore.getState().toggleRepeatOne()
+    expect(audio.loop).toBe(false)
+    audio.dispatchEvent(new Event('ended'))
+    await waitFor(() => expect(usePlayerStore.getState().currentTrackId).toBe(tracks[0].id))
+  })
+
+  it('starts whole shuffled playlists at slot zero and draws a new order on each deliberate start', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 4)
+    const player = usePlayerStore.getState()
+    player.toggleShuffle()
+    await player.playPlaylist(playlist.id)
+    const first = usePlayerStore.getState().musicQueue
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: first[0], musicQueueIndex: 0 })
+    await player.playPlaylist(playlist.id)
+    const second = usePlayerStore.getState().musicQueue
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: second[0], musicQueueIndex: 0 })
+    expect(second[0]).not.toBe(first[0])
+    const selected = tracks[1].id
+    await player.playPlaylist(playlist.id, selected)
+    const selectedPass = usePlayerStore.getState().musicQueue
+    await player.playPlaylist(playlist.id, selected)
+    const anotherPass = usePlayerStore.getState().musicQueue
+    expect(anotherPass[0]).toBe(selected)
+    expect(anotherPass).not.toEqual(selectedPass)
+    expect([...anotherPass].sort()).toEqual(tracks.map((track) => track.id).sort())
+  })
+
+  it('plays every song once, changes passes on ended and retraces the boundary on previous and next', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { tracks } = await seedPlaylist(useLibraryStore, 4)
+    const ids = tracks.map((track) => track.id)
+    const player = usePlayerStore.getState()
+    await player.playRandom(ids)
+    const first = usePlayerStore.getState().musicQueue
+    const audio = document.querySelector('audio')!
+    for (const id of first.slice(1)) {
+      audio.dispatchEvent(new Event('ended'))
+      await waitFor(() => expect(usePlayerStore.getState().currentTrackId).toBe(id))
+    }
+    const last = first[first.length - 1]
+    audio.dispatchEvent(new Event('ended'))
+    await waitFor(() => expect(usePlayerStore.getState().currentTrackId).not.toBe(last))
+    const second = usePlayerStore.getState().musicQueue
+    expect(second).not.toEqual(first)
+    expect([...second].sort()).toEqual([...ids].sort())
+    expect(usePlayerStore.getState().currentTrackId).toBe(second[0])
+    await player.previousTrack()
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: last, musicQueue: first })
+    await player.next()
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: second[0], musicQueue: second })
+  })
+
+  it('keeps the playhead when toggled and persists the active pass with both settings on pause', async () => {
+    const { db, useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 4)
+    const player = usePlayerStore.getState()
+    await player.playPlaylist(playlist.id, tracks[2].id)
+    const audio = document.querySelector('audio')!
+    const url = audio.src
+    player.seek(31)
+    const load = vi.spyOn(audio, 'load')
+    player.toggleShuffle()
+    player.toggleRepeatOne()
+    const queue = usePlayerStore.getState().musicQueue
+    expect(queue[0]).toBe(tracks[2].id)
+    expect(audio.src).toBe(url)
+    expect(audio.currentTime).toBe(31)
+    expect(audio.paused).toBe(false)
+    player.pause()
+    expect(await db.playerState.get('player')).toMatchObject({
+      currentTrackId: tracks[2].id, currentTime: 31, queue, queueIndex: 0, shuffleEnabled: true, repeatMode: 'one',
+    })
+    await player.togglePlay()
+    expect(audio.loop).toBe(true)
+    expect(audio.currentTime).toBe(31)
+    expect(usePlayerStore.getState().musicQueue).toBe(queue)
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('keeps the pending next song selectable for removal when shuffle changes during a read', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
+    const player = usePlayerStore.getState()
+    await player.playPlaylist(playlist.id)
+    const blob = await useLibraryStore.getState().getBlob(tracks[1].id)
+    let finish!: (value: typeof blob) => void
+    vi.spyOn(useLibraryStore.getState(), 'getBlob').mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const pending = player.next()
+    player.toggleShuffle()
+    expect(usePlayerStore.getState().musicQueue[0]).toBe(tracks[1].id)
+    player.handleTrackRemoved(tracks[1].id)
+    finish(blob)
+    await pending
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: null, isPlaying: false })
+    expect(usePlayerStore.getState().musicQueue).not.toContain(tracks[1].id)
+  })
+
+  it('keeps a removed song out of both modes while the library still lists it', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 4)
+    const player = usePlayerStore.getState()
+    await player.playPlaylist(playlist.id)
+    player.handleTrackRemoved(tracks[1].id)
+    player.toggleShuffle()
+    expect(usePlayerStore.getState().musicQueue).not.toContain(tracks[1].id)
+    player.toggleShuffle()
+    expect(usePlayerStore.getState().musicQueue).toEqual([tracks[0].id, tracks[2].id, tracks[3].id])
+  })
+
+  it.each(['all', 'one'] as const)('restores a saved shuffle with repeat %s and resumes at the saved position', async (mode) => {
+    const { db, useLibraryStore, usePlayerStore } = await freshModules({ skipPlayerInit: true })
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
+    const queue = [tracks[2].id, tracks[0].id, tracks[1].id]
+    await db.playerState.put({ id: 'player', source: 'music', volume: 1, shuffleEnabled: true, repeatMode: mode,
+      currentPlaylistId: playlist.id, currentTrackId: queue[1], currentTime: 17, queue, queueIndex: 1, currentBookId: null })
+    const player = usePlayerStore.getState()
+    await player.init()
+    await player.togglePlay()
+    const audio = document.querySelector('audio')!
+    expect(audio.currentTime).toBe(17)
+    expect(audio.loop).toBe(mode === 'one')
+    expect(usePlayerStore.getState()).toMatchObject({ musicQueue: queue, musicQueueIndex: 1, currentTrackId: queue[1] })
+    player.toggleRepeatOne()
+    expect(audio.loop).toBe(mode !== 'one')
   })
 
   it('keeps a selected song first in shuffle and restores playlist order when shuffle is disabled', async () => {
@@ -208,6 +336,9 @@ describe('usePlayerStore — music playback (post audiobook refactor)', () => {
 
     const musicTrackId = usePlayerStore.getState().currentTrackId
     const musicQueueIndex = usePlayerStore.getState().musicQueueIndex
+    usePlayerStore.getState().toggleRepeatOne()
+    const audio = document.querySelector('audio')!
+    expect(audio.loop).toBe(true)
 
     const book = await useAudiobookStore.getState().importBook({
       title: 'Interrupting Book',
@@ -225,6 +356,9 @@ describe('usePlayerStore — music playback (post audiobook refactor)', () => {
     // The audiobook is now live, but the music session's own fields must be untouched.
     let s = usePlayerStore.getState()
     expect(s.source).toBe('audiobook')
+    expect(audio.loop).toBe(false)
+    s.toggleRepeatOne()
+    expect(audio.loop).toBe(false)
     expect(s.currentTrackId).toBe(musicTrackId)
     expect(s.musicQueueIndex).toBe(musicQueueIndex)
 
@@ -233,6 +367,7 @@ describe('usePlayerStore — music playback (post audiobook refactor)', () => {
     s = usePlayerStore.getState()
     expect(s.source).toBe('music')
     expect(s.currentTrackId).toBe(musicTrackId)
+    expect(audio.loop).toBe(true)
   })
 
   it('a stale currentTrackId from a prior music session never impersonates the live audiobook', async () => {
@@ -477,7 +612,7 @@ it('restores audio metadata after video and treats repeated system pause as paus
   try {
     const { useLibraryStore, usePlayerStore } = await freshModules()
     const visibilityChanged = listeners.mock.calls.find(([type]) => type === 'visibilitychange')![1] as EventListener
-    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 1)
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
     await usePlayerStore.getState().playPlaylist(playlist.id)
     usePlayerStore.getState().pause()
     mediaSession.metadata = null
@@ -544,6 +679,21 @@ it('restores audio metadata after video and treats repeated system pause as paus
     await waitFor(() => expect(audio.paused).toBe(false))
     expect(audio.src).toBe(pausedUrl)
     expect(mediaSession.playbackState).toBe('playing')
+
+    usePlayerStore.getState().toggleShuffle()
+    usePlayerStore.getState().toggleRepeatOne()
+    const pass = usePlayerStore.getState().musicQueue
+    visibilityChanged(new Event('visibilitychange'))
+    handlers.get('pause')?.()
+    handlers.get('play')?.()
+    await waitFor(() => expect(audio.paused).toBe(false))
+    expect(usePlayerStore.getState().musicQueue).toBe(pass)
+    handlers.get('nexttrack')?.()
+    await waitFor(() => expect(usePlayerStore.getState().currentTrackId).toBe(pass[1]))
+    expect(audio.loop).toBe(true)
+    handlers.get('previoustrack')?.()
+    await waitFor(() => expect(mediaSession.metadata).toMatchObject({ title: tracks[0].title }))
+    expect(audio.loop).toBe(true)
 
     // An explicit handoff releases the session even if the hidden audio element
     // fires a queued pause event after the video has started.

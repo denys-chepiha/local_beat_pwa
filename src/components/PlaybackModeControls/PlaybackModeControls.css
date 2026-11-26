@@ -1,0 +1,26 @@
+.playback-modes {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.playback-modes button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  touch-action: manipulation;
+}
+
+.playback-modes button[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .playback-modes button:hover { background: var(--surface-hover); }
+}
+
+.playback-modes button:active { background: var(--surface-hover); }
+.playback-modes button:focus-visible { outline-offset: -2px; }

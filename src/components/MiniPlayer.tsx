@@ -1,4 +1,5 @@
 // Components
+import PlaybackModeControls from '@/components/PlaybackModeControls/PlaybackModeControls'
 import ProgressSlider from '@/components/ProgressSlider/ProgressSlider'
 import {
   PlayIcon,
@@ -65,6 +66,7 @@ export default function MiniPlayer() {
             <div className="title">{nowPlaying.title}</div>
             <div className="artist">{nowPlaying.subtitle}</div>
           </button>
+          {source === 'music' && <PlaybackModeControls />}
         </div>
 
         <div className="mini-seek">

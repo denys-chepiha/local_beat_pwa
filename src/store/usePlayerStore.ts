@@ -9,7 +9,7 @@ import { useAudiobookStore } from '@/store/useAudiobookStore'
 // Types
 import type { Audiobook, AudiobookChapter, PlaybackSource, PlayerState, RepeatMode, Track } from '@/types'
 // Utils
-import { buildShuffledQueue } from '@/utils/shuffle'
+import { buildShuffledQueue } from '@/utils/shuffle/shuffle'
 
 /** Single shared HTMLAudioElement — the most reliable option on iOS Safari.
  * Both music tracks and audiobook chapters play through this one element;
@@ -132,7 +132,7 @@ interface PlayerStore {
   seek: (time: number) => void
   setVolume: (volume: number) => void
   toggleShuffle: () => void
-  cycleRepeat: () => void
+  toggleRepeatOne: () => void
   pause: () => void
   releaseMediaSession: () => void
   syncMusicQueue: () => void
@@ -144,6 +144,8 @@ interface PlayerStore {
 }
 
 export const usePlayerStore = create<PlayerStore>((set, get) => {
+  // One adjacent pass in memory lets Previous/Next retrace a shuffle boundary.
+  let adjacentPass: { current: string[]; previous?: string[]; next?: string[] } | undefined
   /** Persist the durable slice of player state to IndexedDB. Safe to call
    * regardless of which source is active — music and audiobook fields are
    * independent, so this never clobbers the "other" session's data. */
@@ -438,6 +440,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
     const a = getAudio()
     intendedToPlay = false
+    a.loop = get().repeatMode === 'one'
     a.src = src
     a.load()
 
@@ -471,6 +474,33 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     if (index < 0 || index >= musicQueue.length) return
     set({ musicQueueIndex: index })
     await loadMusicItem(musicQueue[index], autoplay)
+  }
+
+  const startMusicQueue = async (ids: readonly string[], playlistId: string | null, shuffle: boolean, startTrackId?: string) => {
+    if (ids.length === 0) return
+    flushAudiobookProgressNow()
+    const state = get()
+    const samePlaylist = state.currentPlaylistId === playlistId
+    const queue = shuffle ? buildShuffledQueue(ids, {
+      startWith: startTrackId,
+      avoidFirst: samePlaylist ? state.currentTrackId ?? undefined : undefined,
+      previous: samePlaylist ? state.musicQueue : undefined,
+    }) : ids.slice()
+    const index = !shuffle && startTrackId ? Math.max(0, queue.indexOf(startTrackId)) : 0
+    adjacentPass = undefined
+    set({ source: 'music', currentPlaylistId: playlistId, musicQueue: queue, shuffleEnabled: shuffle })
+    await playAtIndex(index)
+  }
+
+  const crossShuffleBoundary = (queue: string[], direction: 'next' | 'previous') => {
+    const neighbor = adjacentPass?.current === queue ? adjacentPass[direction] : undefined
+    const forward = direction === 'next'
+    const destination = neighbor ?? (forward
+      ? buildShuffledQueue(queue, { avoidFirst: queue[queue.length - 1], previous: queue })
+      : queue)
+    adjacentPass = forward ? { current: destination, previous: queue } : { current: destination, next: queue }
+    set({ musicQueue: destination })
+    return playAtIndex(forward ? 0 : destination.length - 1)
   }
 
   /** Load a chapter's blob into the audio element. Plays when `autoplay`. */
@@ -509,6 +539,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const a = getAudio()
     retryMusicWithBlob = null
     intendedToPlay = false
+    a.loop = false
     a.src = currentObjectUrl
     a.load()
 
@@ -620,6 +651,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             } else {
               tickAudiobookProgress()
             }
+          })
+          a.addEventListener('seeked', () => {
+            if (a.loop) updatePositionState()
           })
           a.addEventListener('durationchange', () => {
             if (get().isLoading || get().canResume) return
@@ -811,38 +845,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       persistPlayerState()
     },
 
-    async playPlaylist(playlistId, startTrackId) {
-      const lib = useLibraryStore.getState()
-      const playlist = lib.getPlaylist(playlistId)
-      if (!playlist || playlist.trackIds.length === 0) return
-      flushAudiobookProgressNow()
-
-      const { shuffleEnabled } = get()
-      const start = startTrackId ?? playlist.trackIds[0]
-      const queue = shuffleEnabled
-        ? buildShuffledQueue(playlist.trackIds, startTrackId ? undefined : start)
-        : playlist.trackIds.slice()
-
-      // Only shuffle moves a selected track to the front. In normal playback,
-      // keep the playlist order and start at the selected track's own index.
-      let index = queue.indexOf(start)
-      if (shuffleEnabled && startTrackId && index > 0) {
-        queue.splice(index, 1)
-        queue.unshift(start)
-        index = 0
-      }
-      if (index < 0) index = 0
-
-      set({ source: 'music', currentPlaylistId: playlistId, musicQueue: queue })
-      await playAtIndex(index)
+    playPlaylist(playlistId, startTrackId) {
+      const playlist = useLibraryStore.getState().getPlaylist(playlistId)
+      return startMusicQueue(playlist?.trackIds ?? [], playlistId, get().shuffleEnabled, startTrackId)
     },
 
-    async playRandom(trackIds, playlistId = null) {
-      if (trackIds.length === 0) return
-      flushAudiobookProgressNow()
-      const queue = buildShuffledQueue(trackIds)
-      set({ source: 'music', currentPlaylistId: playlistId, musicQueue: queue, shuffleEnabled: true })
-      await playAtIndex(0)
+    playRandom(trackIds, playlistId = null) {
+      return startMusicQueue(trackIds, playlistId, true)
     },
 
     async playAudiobook(bookId, opts = {}) {
@@ -893,6 +902,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         if (musicQueue.length === 0) return
         if (musicQueueIndex < musicQueue.length - 1) {
           await playAtIndex(musicQueueIndex + 1)
+        } else if (get().shuffleEnabled) {
+          await crossShuffleBoundary(musicQueue, 'next')
         } else {
           // End of queue: loop back to the first track (cyclic playback).
           await playAtIndex(0)
@@ -936,6 +947,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const { source, musicQueueIndex, musicQueue, currentBookId, bookQueueIndex } = get()
       if (source === 'music') {
         if (musicQueue.length === 0) return
+        if (musicQueueIndex === 0 && get().shuffleEnabled) {
+          await crossShuffleBoundary(musicQueue, 'previous')
+          return
+        }
         await playAtIndex(musicQueueIndex > 0 ? musicQueueIndex - 1 : musicQueue.length - 1)
         return
       }
@@ -966,37 +981,31 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     toggleShuffle() {
-      if (get().source !== 'music') return
-      const { shuffleEnabled, musicQueue, currentTrackId } = get()
-      const next = !shuffleEnabled
-      if (musicQueue.length > 0 && currentTrackId) {
-        let newQueue: string[]
-        let newIndex: number
-        if (next) {
-          // Keep current track first, shuffle the rest.
-          const rest = musicQueue.filter((id) => id !== currentTrackId)
-          newQueue = [currentTrackId, ...buildShuffledQueue(rest)]
-          newIndex = 0
-        } else {
-          // Restore the playlist's natural order.
-          const lib = useLibraryStore.getState()
-          const playlist = get().currentPlaylistId ? lib.getPlaylist(get().currentPlaylistId!) : undefined
-          newQueue = playlist ? playlist.trackIds.slice() : musicQueue.slice()
-          newIndex = Math.max(0, newQueue.indexOf(currentTrackId))
+      const s = get()
+      if (s.source !== 'music') return
+      adjacentPass = undefined
+      const target = s.isLoading ? s.musicQueue[s.musicQueueIndex] : s.currentTrackId
+      let queue = s.musicQueue
+      if (!s.shuffleEnabled) {
+        queue = buildShuffledQueue(queue, { startWith: target ?? undefined, previous: queue })
+      } else if (s.currentPlaylistId) {
+        const playlist = useLibraryStore.getState().getPlaylist(s.currentPlaylistId)
+        if (playlist) {
+          // Reorder only the active queue. A pending library deletion can
+          // still appear in the playlist until its transaction commits.
+          const active = new Set(queue)
+          queue = playlist.trackIds.filter((id) => active.has(id))
         }
-        set({ shuffleEnabled: next, musicQueue: newQueue, musicQueueIndex: newIndex })
-      } else {
-        set({ shuffleEnabled: next })
       }
+      set({ shuffleEnabled: !s.shuffleEnabled, musicQueue: queue, musicQueueIndex: target ? queue.indexOf(target) : -1 })
       persistPlayerState()
     },
 
-    cycleRepeat() {
+    toggleRepeatOne() {
       if (get().source !== 'music') return
-      const order: RepeatMode[] = ['off', 'all', 'one']
-      const current = get().repeatMode
-      const next = order[(order.indexOf(current) + 1) % order.length]
-      set({ repeatMode: next })
+      const enabled = get().repeatMode !== 'one'
+      getAudio().loop = enabled
+      set({ repeatMode: enabled ? 'one' : 'off' })
       persistPlayerState()
     },
 

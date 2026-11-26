@@ -22,8 +22,9 @@ and listen, watch or read — even without internet.
 - Per-track duration, file size and storage stats
 - Reorder and remove tracks
 - Full playback engine: play / pause, next / previous, auto-advance, seek, volume
-- Shuffle (non-repeating temporary queue) and repeat one / all / off
-- "Shuffle All" across the whole library, and "Continue listening" from the last position
+- **Shuffle** beside the track title plays every song once per pass. The play button on a playlist card starts a fresh order. Selecting a song starts with that song. The next pass avoids replaying the song that just finished when another is available.
+- **Repeat one** beside Shuffle loops the current song until switched off. Previous and Next still work. Both controls are crossed out when off.
+- Play in the mini-player, full player or system controls resumes the current song and queue. The player remembers both modes and the playhead across reloads.
 - Mini-player + full-screen player
 - **Media Session API** — lock screen / Control Center / headphone controls
 - Persisted player state (last playlist, track, position, volume, shuffle, repeat)
