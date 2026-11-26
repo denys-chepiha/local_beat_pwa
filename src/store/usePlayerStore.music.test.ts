@@ -297,6 +297,101 @@ describe('playback race regressions', () => {
     expect(usePlayerStore.getState().playbackError).toContain('Could not open')
   })
 
+  it('resumes the audible track after a cancelled skip and selects its immediate successor', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
+    const player = usePlayerStore.getState()
+    await player.playPlaylist(playlist.id)
+    player.seek(12)
+    const blob = await useLibraryStore.getState().getBlob(tracks[1].id)
+    let finish!: (value: typeof blob) => void
+    vi.spyOn(useLibraryStore.getState(), 'getBlob').mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const pending = player.next()
+    player.pause()
+    await player.togglePlay()
+    finish(blob)
+    await pending
+    expect(usePlayerStore.getState()).toMatchObject({ currentTrackId: tracks[0].id, musicQueueIndex: 0, currentTime: 12, isPlaying: true })
+    await player.next()
+    expect(usePlayerStore.getState().currentTrackId).toBe(tracks[1].id)
+  })
+
+  it('starts worker-backed music on the initiating call and handles a rejected skip', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
+    const localSource = await import('@/services/localAudioSource/localAudioSource')
+    vi.spyOn(localSource, 'getLocalAudioUrl').mockImplementation((id) => '/__local-beat/audio/' + id)
+    const audio = document.querySelector('audio')!
+    const play = vi.spyOn(audio, 'play')
+    const readBlob = vi.spyOn(useLibraryStore.getState(), 'getBlob')
+    const start = usePlayerStore.getState().playPlaylist(playlist.id)
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(audio.getAttribute('src')).toBe('/__local-beat/audio/' + tracks[0].id)
+    await start
+    play.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+    const skip = usePlayerStore.getState().next()
+    expect(play).toHaveBeenCalledTimes(2)
+    await skip
+    expect(usePlayerStore.getState()).toMatchObject({ isPlaying: false, currentTrackId: tracks[1].id, playbackError: expect.stringContaining('press Play') })
+    expect(readBlob).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed worker media load once from its original local blob and saved position', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 1)
+    const localSource = await import('@/services/localAudioSource/localAudioSource')
+    vi.spyOn(localSource, 'getLocalAudioUrl').mockReturnValue('/__local-beat/audio/one')
+    await usePlayerStore.getState().playPlaylist(playlist.id)
+    usePlayerStore.getState().seek(19)
+    const audio = document.querySelector('audio')!
+    const readBlob = vi.spyOn(useLibraryStore.getState(), 'getBlob')
+    Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } })
+    audio.dispatchEvent(new Event('error'))
+    await waitFor(() => expect(audio.src).toMatch(/^blob:/))
+    expect(usePlayerStore.getState()).toMatchObject({ isPlaying: true, currentTrackId: tracks[0].id, currentTime: 19 })
+    audio.dispatchEvent(new Event('error'))
+    expect(readBlob).toHaveBeenCalledTimes(1)
+    expect(usePlayerStore.getState().playbackError).toContain('Could not open')
+  })
+
+  it('can retry a broken media URL after pausing during its fallback read', async () => {
+    const { useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist, tracks } = await seedPlaylist(useLibraryStore, 1)
+    const localSource = await import('@/services/localAudioSource/localAudioSource')
+    vi.spyOn(localSource, 'getLocalAudioUrl').mockReturnValue('/__local-beat/audio/one')
+    await usePlayerStore.getState().playPlaylist(playlist.id)
+    const blob = await useLibraryStore.getState().getBlob(tracks[0].id)
+    let finish!: (value: typeof blob) => void
+    vi.spyOn(useLibraryStore.getState(), 'getBlob').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const audio = document.querySelector('audio')!
+    Object.defineProperty(audio, 'error', { configurable: true, get: () => audio.src.startsWith('blob:') ? null : { code: 4 } })
+    audio.dispatchEvent(new Event('error'))
+    usePlayerStore.getState().pause()
+    await usePlayerStore.getState().togglePlay()
+    const resumed = audio.src
+    finish(blob)
+    await Promise.resolve()
+    expect(resumed).toMatch(/^blob:/)
+    expect(audio.src).toBe(resumed)
+    expect(audio.paused).toBe(false)
+  })
+
+  it('retains a saved seek when paused before the decoder receives metadata', async () => {
+    const { db, useLibraryStore, usePlayerStore } = await freshModules()
+    const { playlist } = await seedPlaylist(useLibraryStore, 1)
+    await usePlayerStore.getState().playPlaylist(playlist.id)
+    usePlayerStore.getState().seek(47)
+    const audio = document.querySelector('audio')!
+    Object.defineProperty(audio, 'readyState', { configurable: true, value: 0 })
+    await usePlayerStore.getState().resume()
+    usePlayerStore.getState().pause()
+    expect((await db.playerState.get('player'))?.currentTime).toBe(47)
+    Object.defineProperty(audio, 'readyState', { configurable: true, value: 1 })
+    audio.dispatchEvent(new Event('loadedmetadata'))
+    expect(audio.currentTime).toBe(47)
+    expect(audio.paused).toBe(true)
+  })
+
   it('keeps the last requested track when older storage reads finish late', async () => {
     const { useLibraryStore, usePlayerStore } = await freshModules()
     const { playlist, tracks } = await seedPlaylist(useLibraryStore, 3)
@@ -434,11 +529,39 @@ it('restores audio metadata after video and treats repeated system pause as paus
     expect(mediaSession.metadata).toMatchObject({ title: tracks[0].title })
     handlers.get('pause')?.()
     handlers.get('pause')?.()
-    // Video owns the session after an explicit audio pause.
+    // Pausing on the phone before it locks retains the same system controls.
+    const savedHidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const pausedUrl = audio.src
     mediaSession.metadata = null
+    handlers.clear()
     visibilityChanged(new Event('visibilitychange'))
+    expect(mediaSession.metadata).toMatchObject({ title: tracks[0].title })
+    expect(mediaSession.playbackState).toBe('paused')
+    expect(audio.paused).toBe(true)
+    expect(handlers.get('nexttrack')).toBeTypeOf('function')
+    expect(handlers.get('previoustrack')).toBeTypeOf('function')
+    handlers.get('play')?.()
+    await waitFor(() => expect(audio.paused).toBe(false))
+    expect(audio.src).toBe(pausedUrl)
+    expect(mediaSession.playbackState).toBe('playing')
+
+    // An explicit handoff releases the session even if the hidden audio element
+    // fires a queued pause event after the video has started.
+    usePlayerStore.getState().releaseMediaSession()
+    mediaSession.playbackState = 'playing'
+    mediaSession.setPositionState.mockClear()
+    Object.defineProperty(audio, 'duration', { configurable: true, value: 152 })
+    audio.dispatchEvent(new Event('durationchange'))
+    audio.dispatchEvent(new Event('pause'))
+    audio.dispatchEvent(new Event('ended'))
+    visibilityChanged(new Event('visibilitychange'))
+    expect(mediaSession.setPositionState).not.toHaveBeenCalled()
+    expect(usePlayerStore.getState().isLoading).toBe(false)
     expect(mediaSession.metadata).toBeNull()
+    expect(handlers.get('play')).toBeNull()
+    expect(mediaSession.playbackState).toBe('playing')
     expect(usePlayerStore.getState().isPlaying).toBe(false)
+    savedHidden.mockRestore()
   } finally {
     if (original) Object.defineProperty(navigator, 'mediaSession', original)
     else Reflect.deleteProperty(navigator, 'mediaSession')

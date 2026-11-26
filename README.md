@@ -76,10 +76,9 @@ Review findings and device checks: docs/review-2026-10-23.md; previous media rev
 
 ## iPhone / Safari notes
 
-The app is Safari-first. The first playback must follow a user tap (iOS blocks
-autoplay). Once a track is playing you can lock the screen and keep listening; automatic
-track switching on a locked screen depends on the iOS version. Browsers may clear local
-storage when space runs low — **keep the original files on your device.**
+Start a track in Local Beat on the iPhone. After pausing and locking the phone, use Play on the Lock Screen to continue from the same position. On a paired Apple Watch, open Now Playing, select the iPhone and use Play, Previous or Next. You can check the track title before pressing Play. [Apple Watch guide](https://support.apple.com/guide/watch/apd4ea5db227/watchos)
+
+These controls use the iPhone's active media session. iOS chooses which session appears and which app opens when you tap the card. A closed player needs to be opened again if iOS has discarded its session. Browsers may clear local storage when space runs low. **Keep the original files on your device.**
 
 ## Reader
 

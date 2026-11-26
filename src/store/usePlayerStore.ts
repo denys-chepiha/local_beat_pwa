@@ -2,6 +2,7 @@
 import { create } from 'zustand'
 // Services
 import { db } from '@/services/db'
+import { getLocalAudioUrl, initializeLocalAudioSource } from '@/services/localAudioSource/localAudioSource'
 // Store
 import { useLibraryStore } from '@/store/useLibraryStore'
 import { useAudiobookStore } from '@/store/useAudiobookStore'
@@ -34,12 +35,14 @@ const CONTINUE_REWIND_SECONDS = 3
 const CONTINUE_REWIND_MIN_POSITION = 8
 
 /**
- * Whether the user *wants* audio to be playing. Set true on a successful
- * `play()`, false only on an explicit user pause/stop. Used to tell an
+ * Whether the user wants audio to be playing, including a pending start.
+ * Cleared on an explicit pause or a failed start. Used to tell an
  * iOS-initiated background suspension apart from a real user pause, and to
  * auto-resume when the app returns to the foreground.
  */
 let intendedToPlay = false
+let ownsMediaSession = false
+let retryMusicWithBlob: ((autoplay: boolean) => Promise<void>) | null = null
 let loadGeneration = 0
 let cancelPendingSeek: (() => void) | null = null
 
@@ -131,6 +134,7 @@ interface PlayerStore {
   toggleShuffle: () => void
   cycleRepeat: () => void
   pause: () => void
+  releaseMediaSession: () => void
   syncMusicQueue: () => void
   stop: () => void
   resume: () => Promise<void>
@@ -240,6 +244,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     }
   }
 
+  const clearAudioMediaSession = () => {
+    ownsMediaSession = false
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    ms.metadata = null
+    ms.playbackState = 'none'
+    try { ms.setPositionState?.() } catch { /* Older Safari may reject a position reset. */ }
+    const actions: MediaSessionAction[] = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'seekforward', 'seekbackward']
+    for (const action of actions) {
+      try { ms.setActionHandler(action, null) } catch { /* Unsupported action. */ }
+    }
+  }
+
   const fallbackArtwork = [
     { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
     { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -247,8 +264,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
   const setMusicMediaSession = (track: Track | undefined) => {
     if (!('mediaSession' in navigator) || !track) return
-    const artwork = currentCoverUrl
-      ? [{ src: currentCoverUrl, sizes: '512x512', type: 'image/jpeg' }]
+    const coverUrl = get().coverUrl
+    const artwork = coverUrl
+      ? [{ src: coverUrl }]
       : fallbackArtwork
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
@@ -284,7 +302,6 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const chapter = books.getChapters(session.currentBookId).find((item) => item.id === session.currentChapterId)
       if (chapter) setAudiobookMediaSession(chapter, books.getBook(session.currentBookId), session.coverUrl)
     }
-    registerMediaSessionHandlers()
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = getAudio().paused ? 'paused' : 'playing'
     updatePositionState()
   }
@@ -301,24 +318,34 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       await get().resume()
       return
     }
+    if (a.error && retryMusicWithBlob) {
+      await retryMusicWithBlob(true)
+      return
+    }
     const generation = loadGeneration
     set({ playbackError: null })
     try {
+      intendedToPlay = true
       activatePlaybackSession()
       await a.play()
       if (generation !== loadGeneration) return
       refreshAudioMediaSession()
     } catch (error) {
       if (generation !== loadGeneration) return
+      if (retryMusicWithBlob && (a.error || (error instanceof DOMException && error.name === 'NotSupportedError'))) {
+        await retryMusicWithBlob(true)
+        return
+      }
       intendedToPlay = false
       set({ isPlaying: false, playbackError: 'Audio could not resume. Open Local Beat and press Play again.' })
+      refreshAudioMediaSession()
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'
       console.warn('[player] audio resume rejected', error)
     }
   }
 
   const updatePositionState = () => {
-    if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return
+    if (!ownsMediaSession || !('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return
     const a = getAudio()
     if (!Number.isFinite(a.duration) || a.duration <= 0) return
     try {
@@ -349,6 +376,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const a = getAudio()
     const apply = () => {
       if (generation !== loadGeneration) return
+      cancelPendingSeek = null
       const limit = Number.isFinite(a.duration) ? a.duration : position
       a.currentTime = Math.max(0, Math.min(position, limit))
       set({ currentTime: a.currentTime, ...(get().source === 'music' ? { musicCurrentTime: a.currentTime } : {}) })
@@ -356,6 +384,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     }
     if (a.readyState >= 1) apply()
     else {
+      set({ currentTime: position, ...(get().source === 'music' ? { musicCurrentTime: position } : {}) })
       a.addEventListener('loadedmetadata', apply, { once: true })
       cancelPendingSeek = () => a.removeEventListener('loadedmetadata', apply)
     }
@@ -364,29 +393,52 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
   const failLoad = (generation: number) => {
     if (generation !== loadGeneration) return
     intendedToPlay = false
+    const s = get()
+    set({ isLoading: false, isPlaying: false, playbackError: 'Could not open this audio file. Try selecting it again.',
+      ...(s.source === 'music' ? { musicQueueIndex: s.currentTrackId ? s.musicQueue.indexOf(s.currentTrackId) : -1 } : {}),
+    })
     getAudio().pause()
-    set({ isLoading: false, isPlaying: false, playbackError: 'Could not open this audio file. Try selecting it again.' })
   }
 
-  /** Load a music track's blob into the audio element. Plays when `autoplay`. */
-  const loadMusicItem = async (trackId: string, autoplay: boolean, startAt = 0) => {
+  const loadMusicItem = async (trackId: string, autoplay: boolean, startAt = 0, useBlob = false): Promise<void> => {
     const generation = beginLoad()
     const lib = useLibraryStore.getState()
     const track = lib.getTrack(trackId)
     if (!track) { failLoad(generation); return }
-    const blobRecord = await lib.getBlob(trackId).catch(() => undefined)
-    if (generation !== loadGeneration) return
-    if (!blobRecord) { failLoad(generation); return }
-
-    if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl)
-    if (currentCoverUrl) URL.revokeObjectURL(currentCoverUrl)
+    // On a controlled page the decoder can read IndexedDB through the worker.
+    // Keep this path synchronous through play(), including the first user tap.
+    const localUrl = useBlob ? null : getLocalAudioUrl(trackId)
+    let src: string
+    let coverUrl: string | null
+    const oldAudioUrl = currentObjectUrl
+    const oldCoverUrl = currentCoverUrl
+    if (localUrl) {
+      src = localUrl
+      coverUrl = track.hasCover ? getLocalAudioUrl(trackId, 'artwork') : null
+      currentObjectUrl = null
+      currentCoverUrl = null
+      retryMusicWithBlob = (shouldPlay) => {
+        const a = getAudio()
+        const position = a.readyState >= 1 ? a.currentTime : get().currentTime || startAt
+        return loadMusicItem(trackId, shouldPlay, position, true)
+      }
+    } else {
+      const record = await lib.getBlob(trackId).catch(() => undefined)
+      if (generation !== loadGeneration) return
+      if (!record) { failLoad(generation); return }
+      src = URL.createObjectURL(record.blob)
+      coverUrl = record.cover ? URL.createObjectURL(record.cover) : null
+      retryMusicWithBlob = null
+      currentObjectUrl = src
+      currentCoverUrl = coverUrl
+    }
+    if (oldAudioUrl) URL.revokeObjectURL(oldAudioUrl)
+    if (oldCoverUrl) URL.revokeObjectURL(oldCoverUrl)
     resetBookCoverCache()
-    currentObjectUrl = URL.createObjectURL(blobRecord.blob)
-    currentCoverUrl = blobRecord.cover ? URL.createObjectURL(blobRecord.cover) : null
 
     const a = getAudio()
     intendedToPlay = false
-    a.src = currentObjectUrl
+    a.src = src
     a.load()
 
     const playlist = lib.getPlaylist(track.playlistId)
@@ -399,7 +451,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       duration: track.duration || 0,
       currentTime: 0,
       musicCurrentTime: 0,
-      coverUrl: currentCoverUrl,
+      coverUrl,
       canResume: false,
       nowPlaying: {
         title: track.title,
@@ -409,16 +461,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       },
     })
     restorePosition(startAt, generation)
-    setMusicMediaSession(track)
-
-    if (autoplay) {
-      try {
-        activatePlaybackSession()
-        await a.play()
-      } catch {
-        if (generation === loadGeneration) set({ isPlaying: false })
-      }
-    }
+    if (autoplay) await playAudio()
+    else setMusicMediaSession(track)
     if (generation === loadGeneration) persistPlayerState()
   }
 
@@ -463,6 +507,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const coverUrl = currentBookCoverUrl
 
     const a = getAudio()
+    retryMusicWithBlob = null
     intendedToPlay = false
     a.src = currentObjectUrl
     a.load()
@@ -563,6 +608,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (!initialization) {
         initialization = (async () => {
           if (get().initialized) return
+          initializeLocalAudioSource()
           const a = getAudio()
 
           a.addEventListener('timeupdate', () => {
@@ -583,12 +629,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             }
           })
           a.addEventListener('play', () => {
+            if (a.paused) return
+            ownsMediaSession = true
             intendedToPlay = true
             lastListeningTickAt = Date.now()
             set({ isPlaying: true })
             refreshAudioMediaSession()
           })
           a.addEventListener('pause', () => {
+            if (!a.paused) return
             // Distinguish an OS-initiated background suspension (iOS lock screen,
             // app switch) from a genuine user pause. We still keep playback intent
             // recorded so the app can auto-resume on return to the foreground.
@@ -600,12 +649,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               )
             }
             set({ isPlaying: false })
-            if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'
+            if (ownsMediaSession && 'mediaSession' in navigator) {
+              navigator.mediaSession.playbackState = 'paused'
+              updatePositionState()
+            }
             if (a.src) persistPlayerState()
             if (get().source === 'audiobook') flushAudiobookProgressNow()
           })
           a.addEventListener('ended', () => {
-            if (get().isLoading) return
+            if (get().isLoading || !intendedToPlay || !ownsMediaSession) return
             if (get().source === 'audiobook') void handleChapterEnded().catch(() => set({ isPlaying: false, playbackError: 'Could not advance the audiobook. Try Next again.' }))
             else if (get().repeatMode === 'one') {
               a.currentTime = 0
@@ -618,15 +670,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           a.addEventListener('stalled', () =>
             console.warn('[player] stalled — network/decode stall while', document.hidden ? 'hidden' : 'visible'),
           )
-          a.addEventListener('error', () => { if (a.error) failLoad(loadGeneration) })
+          a.addEventListener('error', () => {
+            if (!a.error || get().isLoading || (!ownsMediaSession && !intendedToPlay)) return
+            if (retryMusicWithBlob) void retryMusicWithBlob(intendedToPlay)
+            else failLoad(loadGeneration)
+          })
 
           // Safety net: if iOS suspended playback while backgrounded, resume the
           // moment the app comes back to the foreground (intent is still "playing").
           // While hidden, flush whatever progress hasn't been persisted yet.
           document.addEventListener('visibilitychange', () => {
-            // Only active audio may reclaim the session; paused audio must not
-            // overwrite the video player's controls when the app is backgrounded.
-            if (a.src && !a.paused) refreshAudioMediaSession()
+            // A listener can pause before locking. Video explicitly releases
+            // the audio session on handoff, so a warm pause can retain controls.
+            if (a.src && ownsMediaSession) refreshAudioMediaSession()
             if (document.hidden) {
               persistPlayerState()
               if (get().source === 'audiobook') flushAudiobookProgressNow()
@@ -737,8 +793,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
       // Selecting an empty section still switches the transport source. Keep
       // the other section's remembered session available for a later return.
-      get().pause()
+      get().releaseMediaSession()
       const a = getAudio()
+      retryMusicWithBlob = null
       a.removeAttribute('src')
       a.load()
       if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl)
@@ -751,7 +808,6 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           ? { currentTrackId: null, musicCurrentTime: 0, musicQueueIndex: -1 }
           : { currentBookId: null, currentChapterId: null, currentChapterIndex: 0, bookQueue: [], bookQueueIndex: -1 }),
       })
-      if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none' }
       persistPlayerState()
     },
 
@@ -945,14 +1001,25 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     pause() {
+      const pendingPosition = cancelPendingSeek ? get().currentTime : 0
       ++loadGeneration
       cancelPendingSeek?.()
       cancelPendingSeek = null
       intendedToPlay = false
+      const s = get()
+      if (s.isLoading && s.source === 'music') {
+        set({ musicQueueIndex: s.currentTrackId ? s.musicQueue.indexOf(s.currentTrackId) : -1 })
+      }
       getAudio().pause()
+      if (pendingPosition > 0) restorePosition(pendingPosition, loadGeneration)
       set({ isPlaying: false, isLoading: false })
       if (get().source === 'audiobook') flushAudiobookProgressNow()
       persistPlayerState()
+    },
+
+    releaseMediaSession() {
+      clearAudioMediaSession()
+      get().pause()
     },
 
     syncMusicQueue() {
@@ -996,6 +1063,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (newQueue.length === s.musicQueue.length && !currentRemoved && !pendingRemoved) return
       const activeRemoved = s.source === 'music' && (currentRemoved || pendingRemoved)
       if (activeRemoved) {
+        clearAudioMediaSession()
+        retryMusicWithBlob = null
         ++loadGeneration
         cancelPendingSeek?.()
         cancelPendingSeek = null
@@ -1034,7 +1103,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const { currentBookId } = get()
       if (currentBookId !== bookId) return
       if (get().source !== 'audiobook') { set({ currentBookId: null, currentChapterId: null, bookQueue: [], bookQueueIndex: -1 }); persistPlayerState(); return }
-      get().pause()
+      get().releaseMediaSession()
       intendedToPlay = false
       getAudio().pause()
       if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl)

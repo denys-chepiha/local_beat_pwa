@@ -1,5 +1,14 @@
 # Roadmap
 
+## Locked music playback
+
+- [x] Deliver local music to the shared audio element during the initiating play or skip command.
+- [x] Preserve a paused music session across lock and release it when video takes over.
+- [x] Cover transport, local byte ranges, offline playback and the existing service worker update path.
+- [ ] Verify pause, lock, resume, previous, next and card navigation on a paired iPhone and Apple Watch.
+
+See plans/lock-screen-playback.md for scope and verification.
+
 ## Media and tablet reliability
 Scope: playback correctness, security/performance review, reordering feedback, local video, tablet layouts. Non-scope: streaming, transcoding, cloud storage and framework replacement.
 Dependencies: existing browser media/File APIs. Risks: Safari media permissions, codecs and external-drive availability.

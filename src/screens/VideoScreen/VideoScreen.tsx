@@ -43,7 +43,7 @@ export default function VideoScreen() {
   // Automatic playlist moves since playback last started; bounds skipping so unplayable files cannot loop forever.
   const autoAdvances = useRef(0)
   const lastTap = useRef<{ at: number; side: -1 | 1 } | null>(null)
-  const pauseAudio = usePlayerStore((s) => s.pause)
+  const releaseAudio = usePlayerStore((s) => s.releaseMediaSession)
   const goHome = useUiStore((s) => s.goHome)
   const activeIndex = entries.findIndex((entry) => entry.id === activeId)
   const file = entries[activeIndex]?.file
@@ -77,7 +77,7 @@ export default function VideoScreen() {
     void graph.context.resume().catch(() => setError('Audio could not resume. Press Play again.'))
   }
 
-  useEffect(() => { pauseAudio(); return () => { if (audioGraph.current) { void audioGraph.current.context.close(); audioGraph.current = null } } }, [pauseAudio])
+  useEffect(() => { releaseAudio(); return () => { if (audioGraph.current) { void audioGraph.current.context.close(); audioGraph.current = null } } }, [releaseAudio])
   useEffect(() => {
     if (!playing || queueOpen || settingsOpen || controlsFocused || scrubbing) { setControlsVisible(true); return }
     const timer = setTimeout(() => setControlsVisible(false), 2500)
@@ -151,16 +151,6 @@ export default function VideoScreen() {
     if (muted || volume === 0) { changeVolume(volume || lastVolume.current); setMuted(false) }
     else { setMuted(true); if (audioGraph.current) audioGraph.current.gain.gain.value = 0 }
     wake()
-  }
-  const handoff = () => {
-    pauseAudio()
-    if ('mediaSession' in navigator) {
-      navigator.mediaSession.metadata = null
-      const actions: MediaSessionAction[] = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'seekforward', 'seekbackward']
-      for (const action of actions) {
-        try { navigator.mediaSession.setActionHandler(action, null) } catch { /* Unsupported action. */ }
-      }
-    }
   }
   const play = () => {
     const video = videoRef.current
@@ -288,7 +278,7 @@ export default function VideoScreen() {
                 }}
                 onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
                 onTimeUpdate={(e) => { setTime(e.currentTarget.currentTime); if (activeId !== null && e.currentTarget.readyState >= 1) saveProgress(activeId, e.currentTarget.currentTime) }}
-                onPlay={() => { handoff(); resumeGraph(); setPlaying(true); setError(null) }} onPlaying={() => { autoAdvances.current = 0 }} onPause={(event) => { silenceGraph(); setPlaying(false); if (loadedEntryId.current !== null && event.currentTarget.readyState >= 1) saveProgress(loadedEntryId.current, event.currentTarget.currentTime); flushProgress() }}
+                onPlay={() => { releaseAudio(); resumeGraph(); setPlaying(true); setError(null) }} onPlaying={() => { autoAdvances.current = 0 }} onPause={(event) => { silenceGraph(); setPlaying(false); if (loadedEntryId.current !== null && event.currentTarget.readyState >= 1) saveProgress(loadedEntryId.current, event.currentTarget.currentTime); flushProgress() }}
                 onEnded={() => {
                   silenceGraph()
                   setPlaying(false)

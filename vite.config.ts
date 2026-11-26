@@ -57,6 +57,8 @@ export default defineConfig({
       },
       workbox: {
         // App shell only. Music files live in IndexedDB, never in the Cache API.
+        importScripts: ['local-audio-v1.js'],
+        navigateFallbackDenylist: [/^\/__local-beat\//],
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,ico,woff2}', 'pdf-assets/**/*'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: 'index.html',
