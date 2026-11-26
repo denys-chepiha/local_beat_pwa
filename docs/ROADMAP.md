@@ -5,6 +5,7 @@
 - [x] Start a fresh shuffle on playlist play and at the end of each pass. Preserve the active queue on resume.
 - [x] Put Shuffle and Repeat one beside the track information in both music players.
 - [x] Verify queue boundaries, native looping, system transport, persistence and touch layouts in browsers.
+- [x] Merge the tested playback modes into `main` for version 1.1.0 (`b1f4b8b`).
 - [ ] Verify the new modes on an installed iPhone PWA with a paired Apple Watch.
 
 See plans/playback-modes.md for scope, risks and verification.
